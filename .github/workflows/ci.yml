@@ -1,0 +1,48 @@
+name: CI
+
+# Every Node the package claims, from the floor in engines up.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18.18', '20', '22', '24']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - name: Tests
+        run: npm test
+      - name: Pack
+        run: npm pack --dry-run
+
+  types:
+    # A consumer's typecheck, from the packed tarball and with no @types/node:
+    # the declarations referenced Buffer once, which broke exactly this.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Typecheck a strict consumer against the packed package
+        run: |
+          npm ci && npm pack
+          mkdir -p /tmp/consumer && cd /tmp/consumer
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/accelvoice-*.tgz typescript@5
+          cp "$GITHUB_WORKSPACE"/tests/consumer.ts .
+          npx tsc --noEmit --strict --module nodenext --target es2022 --moduleResolution nodenext consumer.ts

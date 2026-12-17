@@ -1,0 +1,48 @@
+{
+  "name": "accelvoice",
+  "version": "1.0.0",
+  "description": "Official Node.js SDK for the Accelvoice v1 Realtime & Analysis API",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "smoke:live": "node scripts/live-smoke.mjs"
+  },
+  "keywords": [
+    "accelvoice",
+    "voice",
+    "realtime",
+    "speech",
+    "audio",
+    "asr",
+    "ai"
+  ],
+  "license": "Apache-2.0",
+  "author": "Accelvoice <support@accelvoice.io> (https://accelvoice.io)",
+  "homepage": "https://accelvoice.io/docs/node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/accelvoice/accelvoice-node.git"
+  },
+  "bugs": "https://github.com/accelvoice/accelvoice-node/issues",
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

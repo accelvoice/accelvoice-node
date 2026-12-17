@@ -1,0 +1,552 @@
+/**
+ * Official Node.js SDK for the Accelvoice v1 realtime API.
+ *
+ * What a session asks for is the `*Config` types; what comes back on the
+ * socket is `RealtimeServerEvent`.
+ */
+
+export const DEFAULT_BASE_URL: string;
+export const SDK_VERSION: string;
+
+/** The one input format the realtime interface takes: 24 kHz mono PCM16. */
+export const PCM_SAMPLE_RATE: 24000;
+/** 48,000 — one second of {@link PCM_SAMPLE_RATE} audio. */
+export const PCM_BYTES_PER_SECOND: number;
+/** 96,000 — the most audio one `input_audio_buffer.append` may carry (2000 ms). */
+export const MAX_APPEND_PCM_BYTES: number;
+
+// ---------------------------------------------------------------------------
+// What a session asks for
+// ---------------------------------------------------------------------------
+
+/**
+ * One answer a question may be given, and the words for it.
+ *
+ * `id` is unique within its question.
+ */
+export interface DecisionOption {
+  id: string;
+  text: string;
+}
+
+/**
+ * One question, asked of the audio on every update.
+ *
+ * The question's wording is its whole specification — there is no tool name
+ * and no schema behind it — so the wording is the lever that moves results.
+ *
+ * A question is answered from the audio, not from a transcript of it, so it
+ * may be about what was said or about how it was said: the caller's intent,
+ * or whether they sound hesitant, hurried or upset.
+ *
+ * `id` is unique within the session and does not start with `__accelvoice`.
+ * Between 2 and 26 `options`.
+ */
+export interface DecisionQuestion {
+  id: string;
+  question: string;
+  options: DecisionOption[];
+}
+
+export interface ContextMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/**
+ * The questions asked of the audio, and how they are read.
+ *
+ * Off when left out or `null`. `questions` is required: 1 to 10 of them, and
+ * 3000 characters between them, counting every question's text and every
+ * option's text together.
+ *
+ * `messages` is the conversation before this audio, up to 6 of them and 2000
+ * characters in all, which is what makes "yes" an answer to something.
+ * `window_ms` is how far back in the audio a reading looks: 2000–60000, 30000
+ * when left out.
+ * `interval_ms` is how often a reading is reported: 250–1000, 250 when left
+ * out, or -1 for each reading as soon as it is made.
+ *
+ * A reading looks back `window_ms` whatever turns that covers, so an answer
+ * given in one turn can still be read in the next. `reset_each_turn` starts
+ * every turn's readings with no memory of the audio before it. It needs
+ * `turn_detection`: without it there are no turns to reset on, and the
+ * setting is refused.
+ */
+export interface DecisionsConfig {
+  questions: DecisionQuestion[];
+  messages?: ContextMessage[];
+  window_ms?: number;
+  interval_ms?: number;
+  reset_each_turn?: boolean;
+}
+
+/**
+ * Transcription for the session: off when left out or `null`, on with `{}`.
+ *
+ * `language` is the caller's, as a two-letter code, when you know it: one of
+ * `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`,
+ * `vi`, `zh`. Leave it out and the transcript follows whichever of them is
+ * spoken; the language itself is not reported back.
+ *
+ * `previews` reports the transcript as it grows, in
+ * `accelvoice.transcript.updated`, with its word timings.
+ */
+export interface TranscriptionConfig {
+  language?: string;
+  previews?: boolean;
+}
+
+/** 24 kHz mono PCM16 is the only format the realtime interface takes. */
+export interface AudioFormatConfig {
+  type?: 'audio/pcm';
+  rate?: 24000;
+}
+
+/**
+ * Silence closes the turn, whether or not the caller had finished.
+ *
+ * `silence_duration_ms` is how much of it: 800–5000, 800 when left out. No
+ * end-of-turn reading is reported.
+ *
+ * `interruption_duration_ms` is 160–480 in steps of 80: the speech it takes
+ * to open a turn while your audio is playing.
+ */
+export interface ServerVADConfig {
+  type: 'server_vad';
+  threshold?: number;
+  prefix_padding_ms?: number;
+  silence_duration_ms?: number;
+  interruption_duration_ms?: number;
+}
+
+/**
+ * A pause closes the turn only when the caller sounds finished.
+ *
+ * When the caller goes quiet, the end-of-turn reading decides. A pause that
+ * does not sound finished is held open: speech that resumes continues the
+ * same turn and the same transcript. `eagerness` sets how sure the reading
+ * must be and how long a pause is held at most: `high` closes soonest and
+ * holds up to 1.5 s, `medium` up to 2.5 s, `low` waits for more certainty and
+ * holds up to 4 s. `auto`, the default, is `medium`.
+ *
+ * `interruption_duration_ms` is 160–480 in steps of 80: the speech it takes
+ * to open a turn while your audio is playing.
+ *
+ * This is the one mode that reports `accelvoice.end_of_turn.updated`.
+ */
+export interface SemanticVADConfig {
+  type: 'semantic_vad';
+  eagerness?: 'low' | 'medium' | 'high' | 'auto';
+  interruption_duration_ms?: number;
+}
+
+/**
+ * How input audio arrives and how turns are found in it.
+ *
+ * `transcription` and `turn_detection` are each off when left out or `null`.
+ * With turn detection off nothing is reported about turns: no
+ * `speech_started` / `speech_stopped` and no end-of-turn reading.
+ */
+export interface RealtimeAudioInputConfig {
+  format?: AudioFormatConfig;
+  transcription?: TranscriptionConfig | null;
+  turn_detection?: ServerVADConfig | SemanticVADConfig | null;
+}
+
+export interface RealtimeAudioConfig {
+  input?: RealtimeAudioInputConfig;
+}
+
+/**
+ * A realtime session, as the API takes it.
+ *
+ * Three features, each off until it is named: `audio.input.transcription`,
+ * `audio.input.turn_detection` and `decisions`.
+ *
+ * Every field is optional and the server fills the rest in, so a
+ * configuration says what this code wants and stays quiet about the rest. The
+ * bounds noted on these types are the server's: it refuses a value outside
+ * them rather than clamping it.
+ */
+export interface RealtimeSessionConfig {
+  /** Optional: accel1 is the only model, and what a session gets when none is named. */
+  model?: 'accel1';
+  audio?: RealtimeAudioConfig;
+  decisions?: DecisionsConfig | null;
+}
+
+/**
+ * What `getRealtimeSession` reports about a live session.
+ *
+ * `session` is the configuration as the server normalized it, not as it was
+ * sent.
+ */
+// ---------------------------------------------------------------------------
+// What comes back
+// ---------------------------------------------------------------------------
+
+/**
+ * One option of an authored question, with the score it was given.
+ *
+ * `probability` is present on every option of a `ready` reading. `text` is
+ * echoed back for the options that were authored with one.
+ */
+export interface ScoredOption {
+  id: string;
+  text?: string;
+  probability: number;
+}
+
+/**
+ * One authored question's answer, scored across its options.
+ *
+ * `options` carries the score beside the option it belongs to;
+ * `probabilities` is the same numbers in the order the options were authored,
+ * for code that would rather index than look up. A live payload carries both,
+ * with identical values in the same order — use whichever reads better, not
+ * both.
+ *
+ * `selected_option_id` is the service's own argmax. Reading it saves computing
+ * one, at the cost of trusting the service's tie-breaking rather than yours.
+ */
+export interface DecisionResult {
+  id: string;
+  options: ScoredOption[];
+  probabilities?: number[];
+  selected_option_id?: string;
+}
+
+/** The stretch of input audio a reading was made over. */
+export interface AudioWindow {
+  start_ms: number;
+  end_ms: number;
+}
+
+/**
+ * `ready` is the only status whose results are worth reading. `pending` is
+ * the model warming up and `no_input` is silence. A reading the model could
+ * not make is skipped, not reported.
+ */
+export type AnalysisStatus = 'ready' | 'pending' | 'no_input';
+
+/** How each feature finished, one entry per feature that was asked for. */
+export interface AnalysisFeatures {
+  transcription?: string;
+  /** `failed` when at least one decision in the session was lost; the session itself still completed. */
+  decisions?: string;
+  /** Only under `semantic_vad`. */
+  end_of_turn?: string;
+}
+
+/**
+ * The answer so far.
+ *
+ * Sent every `decisions.interval_ms` of audio while a turn is open, long before
+ * the transcript is final. `results` is empty unless `status` is `ready`.
+ */
+export interface DecisionUpdatedEvent {
+  type: 'accelvoice.decision.updated';
+  status: AnalysisStatus;
+  results: DecisionResult[];
+  /** True on the one reading made as the turn closes, over the whole of it. */
+  final?: boolean;
+  window?: AudioWindow;
+  item_id?: string;
+  elapsed_ms?: number;
+}
+
+/**
+ * Has the caller finished speaking?
+ *
+ * Reported only under `semantic_vad`, where it decides when a turn closes:
+ * `status` is `eot` when `probability` has reached `threshold` and `hold`
+ * while a pause is held open. `threshold` is the bar `eagerness` picked: 0.5
+ * for `high`, 0.6 for `medium` and `auto`, 0.75 for `low`.
+ *
+ * The audio is still being decoded at that moment — the last word is in
+ * flight, so wait for the turn's transcript rather than acting on `eot`
+ * alone.
+ */
+export interface EndOfTurnUpdatedEvent {
+  type: 'accelvoice.end_of_turn.updated';
+  status: 'eot' | 'hold';
+  probability: number;
+  threshold: number;
+  item_id?: string;
+  window?: AudioWindow;
+}
+
+/**
+ * A transcript view as it grows. Opt in with `accelvoice.transcript`.
+ *
+ * `status` is `provisional` until `final` is true.
+ */
+export interface TranscriptUpdatedEvent {
+  type: 'accelvoice.transcript.updated';
+  status: 'provisional' | 'completed' | 'failed';
+  text: string;
+  final: boolean;
+  view?: string;
+  segment_id?: string;
+  item_id?: string;
+  window?: AudioWindow;
+}
+
+/**
+ * The last event on the socket, answering `finishSession()`.
+ *
+ * `events()` stops when it arrives.
+ */
+export interface SessionFinishedEvent {
+  type: 'accelvoice.session.finished';
+  status: 'completed' | 'failed';
+  request_event_id?: string;
+  through_audio_ms: number;
+  features: AnalysisFeatures;
+}
+
+/** New transcript text only — not the transcript so far. */
+export interface TranscriptionDeltaEvent {
+  type: 'conversation.item.input_audio_transcription.delta';
+  delta: string;
+  item_id?: string;
+  content_index?: number;
+}
+
+/** The turn's text, once the decoder has caught up with the audio. */
+export interface TranscriptionCompletedEvent {
+  type: 'conversation.item.input_audio_transcription.completed';
+  transcript: string;
+  item_id?: string;
+  content_index?: number;
+}
+
+/** The first event, carrying the session's id. */
+export interface SessionCreatedEvent {
+  type: 'session.created';
+  session: Record<string, unknown>;
+}
+
+/**
+ * The session as the server normalized it.
+ *
+ * Worth reading: the server fills in every default and this is what it chose,
+ * not what was sent.
+ */
+export interface SessionUpdatedEvent {
+  type: 'session.updated';
+  session: Record<string, unknown>;
+}
+
+/**
+ * One request was refused. The session stays open.
+ *
+ * It is about something the client sent, and it is not fatal: the socket
+ * goes on. A decision the model could not compute is not reported here; it
+ * is skipped, and the next reading arrives as usual. `events({ raiseOnError: true })` turns it into an
+ * {@link APIError} for code that would rather stop.
+ *
+ * `error.code` says what kind of thing was wrong and is the field to branch
+ * on: `unknown_field`, `out_of_range`, `too_many_items`, `nothing_requested`, `duplicate_id`,
+ * `unsupported_event`, `session_already_started`,
+ * `input_audio_buffer_commit_empty` and the rest. `error.param` says where,
+ * and `error.message` is for a person.
+ */
+export interface RealtimeErrorEvent {
+  type: 'error';
+  error: Record<string, unknown>;
+  event_id?: string;
+}
+
+/** Any server event: its `type`, and the keys that event carries. */
+export interface RealtimeEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
+/**
+ * The events the API sends whose payload this SDK does not spell out.
+ *
+ * The turn boundaries, a failed transcription and the two barge-in events.
+ * They are named here so narrowing on one is a spelling the compiler checks,
+ * rather than a string it cannot vouch for.
+ */
+export type OtherRealtimeEventType =
+  | 'accelvoice.interruption.pending'
+  | 'accelvoice.interruption.rejected'
+  | 'conversation.item.input_audio_transcription.failed'
+  | 'input_audio_buffer.committed'
+  | 'input_audio_buffer.speech_started'
+  | 'input_audio_buffer.speech_stopped';
+
+/** One of the above, with the keys that event carries. */
+export interface OtherRealtimeEvent {
+  type: OtherRealtimeEventType;
+  [key: string]: unknown;
+}
+
+/**
+ * Anything the socket sends. Narrow on `type` to get one of the shapes above.
+ *
+ * Every event type the API sends today is in this union — the named shapes
+ * first, then {@link OtherRealtimeEventType} for the ones whose payload this
+ * SDK leaves open. An event added to the API after this release still arrives
+ * at runtime; cast it to {@link RealtimeEvent} to read it.
+ */
+export type RealtimeServerEvent =
+  | DecisionUpdatedEvent
+  | EndOfTurnUpdatedEvent
+  | TranscriptUpdatedEvent
+  | SessionFinishedEvent
+  | TranscriptionDeltaEvent
+  | TranscriptionCompletedEvent
+  | SessionCreatedEvent
+  | SessionUpdatedEvent
+  | RealtimeErrorEvent
+  | OtherRealtimeEvent;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/**
+ * A request the API refused, with everything it said about why.
+ *
+ * `requestId` is the one to quote when asking about a specific failure.
+ * `retryable` says whether trying again can work at all.
+ */
+export class APIError extends Error {
+  readonly error: Record<string, unknown>;
+  readonly status: number | null;
+  readonly type: string | null;
+  readonly code: string | null;
+  readonly param: string | null;
+  readonly requestId: string | null;
+  readonly retryAfter: number | null;
+  readonly retryable: boolean;
+
+  constructor(
+    error: Record<string, unknown>,
+    options?: { status?: number | null; retryAfter?: number | null },
+  );
+}
+
+/**
+ * Nothing arrived in the time allowed.
+ *
+ * Thrown by every wait this SDK makes — `recv` and `events` — so one
+ * `catch` covers them all.
+ */
+export class TimeoutError extends Error {
+  constructor(message: string);
+}
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
+
+export interface AccelvoiceClientOptions {
+  /**
+   * Defaults to `process.env.ACCELVOICE_API_KEY`.
+   *
+   * An account credential: keep it on a server, never in a browser or an app.
+   */
+  apiKey?: string;
+  /** `https` only, except for localhost: the key travels with every connection. */
+  baseUrl?: string;
+}
+
+export interface ConnectRealtimeOptions {
+  /**
+   * The session to open with. Sent as `session.update` the moment the socket
+   * opens, and the connection waits for the server's `session.updated` before
+   * resolving, so the configuration is in force before the first frame.
+   */
+  session?: RealtimeSessionConfig;
+  /**
+   * Milliseconds between pings. Keeps an idle socket alive through anything
+   * counting idle time, and fails the connection when the server stops
+   * answering. 0 turns it off.
+   */
+  heartbeatMs?: number;
+  /** How long to wait for the socket, then for each session event. */
+  handshakeTimeoutMs?: number;
+}
+
+/** One `/v1/realtime` session: audio in, server events out. */
+export class RealtimeConnection implements AsyncIterable<RealtimeServerEvent> {
+  readonly sessionCreated: SessionCreatedEvent | null;
+  /** The session as the server normalized it, from the opening handshake. */
+  readonly sessionUpdated: SessionUpdatedEvent | null;
+  readonly sessionId: string | null;
+  /**
+   * Whether this connection is finished: closed, failed, or never opened.
+   *
+   * Use this rather than reaching for a private field — a liveness check
+   * written against a name that does not exist passes against a dead socket
+   * as happily as a live one.
+   */
+  readonly closed: boolean;
+  /** The ping interval running, in milliseconds; 0 when the heartbeat is off. */
+  readonly heartbeatMs: number;
+
+  /** Send a client event the SDK has no method for. */
+  sendEvent(event: Record<string, unknown>): void;
+  /**
+   * Configure the session. Only before the first audio is sent: an update
+   * after that is refused with `session_already_started`.
+   */
+  updateSession(session: RealtimeSessionConfig, eventId?: string): void;
+  /** One frame of 24 kHz mono PCM16, at most {@link MAX_APPEND_PCM_BYTES}. */
+  appendAudio(audio: Uint8Array | ArrayBuffer | string, eventId?: string): void;
+  /**
+   * Stream PCM16 as a series of frames.
+   *
+   * `pace: true` sends it in real time, as a live caller would; false sends it
+   * as fast as the socket takes it, which is what a test or a file wants.
+   *
+   * **The audio must already be at {@link PCM_SAMPLE_RATE}.** Headerless PCM
+   * carries no rate, so nothing here can check it, and a buffer at another
+   * rate fails silently twice over: the service hears it at the wrong pitch,
+   * and it is framed and paced as though it were 24 kHz — 16 kHz audio
+   * streams 1.5x faster than real time. The decision and end-of-turn readings
+   * advance on audio, so the whole turn arrives compressed, readings land at
+   * the wrong offsets against the words, and any latency measured from it is
+   * meaningless. Resample before sending.
+   */
+  sendPcm16(
+    pcm: Uint8Array | ArrayBuffer,
+    options?: { chunkMs?: number; pace?: boolean },
+  ): Promise<void>;
+  /**
+   * Close the audio heard so far: its transcript completes and its decisions
+   * give a final reading. Rarely needed; turn detection does this for you.
+   */
+  commitAudio(eventId?: string): void;
+  /** Finish the session; answered by `accelvoice.session.finished`, then close. */
+  finishSession(eventId?: string): void;
+  /**
+   * Say whether your own audio is playing to the caller. While it is, a turn
+   * opens only once `turn_detection.interruption_duration_ms` of sustained speech has been
+   * heard; a burst that falls short is `accelvoice.interruption.rejected`.
+   */
+  setPlayback(active: boolean, eventId?: string): void;
+  /** @throws {TimeoutError} */
+  recv(timeoutMs?: number): Promise<RealtimeServerEvent | null>;
+  events(options?: {
+    timeoutMs?: number;
+    raiseOnError?: boolean;
+  }): AsyncGenerator<RealtimeServerEvent>;
+  [Symbol.asyncIterator](): AsyncGenerator<RealtimeServerEvent>;
+  close(): Promise<void>;
+}
+
+export class AccelvoiceClient {
+  readonly baseUrl: string;
+
+  constructor(options?: AccelvoiceClientOptions);
+
+  /** Open a `/v1/realtime` session. */
+  connectRealtime(options?: ConnectRealtimeOptions): Promise<RealtimeConnection>;
+}
