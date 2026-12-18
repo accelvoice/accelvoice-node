@@ -352,6 +352,11 @@ export interface SessionUpdatedEvent {
  * `unsupported_event`, `session_already_started`,
  * `input_audio_buffer_commit_empty` and the rest. `error.param` says where,
  * and `error.message` is for a person.
+ *
+ * Some end the session: `session_duration_exceeded` (the session reached its
+ * maximum length) and `input_idle_timeout` (no audio for too long) arrive
+ * with status 408 and the socket then closes with 4408; an account limit
+ * closes it with 4000 plus its status. `events()` throws after them.
  */
 export interface RealtimeErrorEvent {
   type: 'error';
@@ -423,12 +428,18 @@ export class APIError extends Error {
   readonly code: string | null;
   readonly param: string | null;
   readonly requestId: string | null;
+  /** The API's own words; `message` is `"<code>: <apiMessage> (request <requestId>)"`. */
+  readonly apiMessage: string;
+  /** Seconds to wait before trying again, when the API sent them. */
   readonly retryAfter: number | null;
+  /** True only for `rate_limit`, `capacity_exceeded` and `service_unavailable`, unless the API said otherwise. */
   readonly retryable: boolean;
+  /** Set when the API ended an open session: 4000 plus the status, such as 4408. */
+  readonly closeCode: number | null;
 
   constructor(
     error: Record<string, unknown>,
-    options?: { status?: number | null; retryAfter?: number | null },
+    options?: { status?: number | null; retryAfter?: number | null; closeCode?: number | null },
   );
 }
 

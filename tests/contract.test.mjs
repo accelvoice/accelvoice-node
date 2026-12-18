@@ -127,7 +127,10 @@ test('a refused handshake reports a code, and how long to wait', async () => {
   assert.equal(busy.code, 'service_unavailable');
   assert.equal(busy.requestId, 'req_7');
   assert.equal(apiError(400, {}).retryable, false);
-  assert.equal(apiError(503, { 'x-accelvoice-error-code': 'capacity_exceeded' }, null, { message: 'Connection refused' }).message, 'Connection refused: HTTP 503, capacity_exceeded');
+  assert.equal(
+    apiError(503, { 'x-accelvoice-error-code': 'capacity_exceeded', 'x-request-id': 'req_9' }, null, { message: 'Connection refused' }).message,
+    'capacity_exceeded: Connection refused: HTTP 503 (request req_9)',
+  );
   assert.equal(apiError(429, { 'x-accelvoice-error-code': 'quota_exceeded' }).retryable, false);
 });
 

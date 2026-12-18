@@ -1,4 +1,4 @@
-import { APIError, apiError, TimeoutError } from './errors.js';
+import { APIError, apiError, closedError, TimeoutError } from './errors.js';
 
 // The one input format the realtime interface takes. A frame carries at most
 // 2000 ms of it (96,000 bytes, or 128,000 base64 characters).
@@ -55,6 +55,7 @@ export class RealtimeConnection {
     this._waiters = [];
     this._closed = false;
     this._closeError = null;
+    this._lastError = null;
     this._heartbeat = null;
     this._heartbeatMs = 0;
     this.sessionCreated = null;
@@ -70,10 +71,20 @@ export class RealtimeConnection {
         this._fail(err);
         return;
       }
+      if (event?.type === 'error' && event.error && typeof event.error === 'object') {
+        this._lastError = event.error;
+      }
       this._push(event);
     };
 
-    const onClose = () => {
+    const onClose = (code) => {
+      // 4400-4599: the API ended the session on purpose — an account limit,
+      // a session too long or an idle socket. That is an error the caller
+      // must see, not the end of a stream.
+      if (code >= 4400 && code < 4600) {
+        this._fail(closedError(code, this._lastError));
+        return;
+      }
       this._closed = true;
       this._drainWaiters();
     };
@@ -366,6 +377,12 @@ export class RealtimeConnection {
    * rejected event or one reading that failed reports there and the session
    * carries on. Pass `raiseOnError: true` to get an {@link APIError} instead,
    * for code that would rather stop than read past a failure.
+   *
+   * When the API ends the session itself — an account limit, the session's
+   * maximum length (`session_duration_exceeded`) or no audio for too long
+   * (`input_idle_timeout`) — its `error` event is yielded, and then an
+   * {@link APIError} is thrown with `closeCode` set. Nothing reconnects: a
+   * new session is the caller's decision.
    *
    * @param {{ timeoutMs?: number, raiseOnError?: boolean }} [options]
    */

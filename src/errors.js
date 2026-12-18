@@ -11,34 +11,52 @@ const CODE_BY_STATUS = {
   503: 'service_unavailable',
 };
 
-// Waiting can cure these. `quota_exceeded` is also a 429 and waiting does not
-// cure it, which is why the status alone decides nothing.
-const RETRYABLE_CODES = ['rate_limit', 'concurrency_limit', 'capacity_exceeded', 'service_unavailable'];
+// Waiting can cure these, and only these. `quota_exceeded` and
+// `concurrency_limit` are 429s that waiting on its own does not cure, which is
+// why the status decides nothing. The server says so itself in `retryable`
+// when it sends a body; this list is for a refusal that carried only a code.
+const RETRYABLE_CODES = ['rate_limit', 'capacity_exceeded', 'service_unavailable'];
+
+// What a server-ended socket's close code says, when no `error` event came
+// before it: the 44xx close codes are the HTTP status plus 4000.
+const STATUS_BY_CLOSE_CODE = { 4401: 401, 4403: 403, 4408: 408, 4429: 429, 4503: 503 };
 
 /**
  * A request the API refused, with everything it said about why.
  *
- * `requestId` is the one to quote when asking about a specific failure.
- * `retryable` says whether trying again can work at all — a rate limit or a
- * busy service can, a malformed request cannot — and `retryAfter`, when the
- * API sent one, is how long to wait.
+ * `message` is `"<code>: <the API's words> (request <requestId>)"`, so a log
+ * that prints only the error still says what it was and which request;
+ * `apiMessage` is the API's words alone. `requestId` is the one to quote when
+ * asking about a specific failure. `retryable` says whether trying again can
+ * work at all — a rate limit or a busy service can, a spent allowance or a
+ * malformed request cannot — and `retryAfter`, when the API sent one, is how
+ * many seconds to wait first. `closeCode` is set when the API ended an open
+ * session, and nothing here reconnects for you.
  */
 export class APIError extends Error {
   /**
    * @param {Record<string, any>} error
-   * @param {{ status?: number | null, retryAfter?: number | null }} [options]
+   * @param {{ status?: number | null, retryAfter?: number | null, closeCode?: number | null }} [options]
    */
   constructor(error, options = {}) {
-    super(String(error?.message || 'Accelvoice API error'));
+    const code = error?.code ?? null;
+    const apiMessage = String(error?.message || 'Accelvoice API error');
+    const requestId = error?.request_id ?? null;
+    const said = code ? `${code}: ${apiMessage}` : apiMessage;
+    super(requestId ? `${said} (request ${requestId})` : said);
     this.name = 'APIError';
     this.error = { ...(error || {}) };
     this.status = options.status ?? error?.status ?? null;
     this.type = error?.type ?? null;
-    this.code = error?.code ?? null;
+    this.code = code;
+    this.apiMessage = apiMessage;
     this.param = error?.param ?? null;
-    this.requestId = error?.request_id ?? null;
+    this.requestId = requestId;
     this.retryAfter = options.retryAfter ?? null;
-    this.retryable = Boolean(error?.retryable || RETRYABLE_CODES.includes(this.code));
+    this.closeCode = options.closeCode ?? null;
+    this.retryable = typeof error?.retryable === 'boolean'
+      ? error.retryable
+      : RETRYABLE_CODES.includes(code);
   }
 }
 
@@ -87,15 +105,30 @@ export function apiError(status, headers, body = null, options = {}) {
     ? { .../** @type {any} */ (body).error }
     : {};
   const error = { ...fromBody };
+  // A socket handshake carries no body, so the same words come as headers.
   if (!error.request_id) error.request_id = headerValue(headers, 'x-request-id');
   if (!error.code) {
     error.code = headerValue(headers, 'x-accelvoice-error-code') || CODE_BY_STATUS[status] || defaultCode;
   }
-  // A refusal that said nothing in words still says what it was: a log that
-  // prints only the message can tell a wrong key from a full service.
-  if (!error.message) error.message = `${message ?? 'Refused'}: HTTP ${status}, ${error.code}`;
+  if (!error.message) {
+    error.message = headerValue(headers, 'x-accelvoice-error-message') || `${message ?? 'Refused'}: HTTP ${status}`;
+  }
   return new APIError(error, {
     status,
     retryAfter: retryAfterSeconds(headerValue(headers, 'retry-after')),
   });
+}
+
+/**
+ * The error for a session the API ended, from the `error` event it sent first.
+ *
+ * @param {number} closeCode
+ * @param {Record<string, any> | null} lastError
+ */
+export function closedError(closeCode, lastError) {
+  const error = { ...(lastError || {}) };
+  const status = error.status ?? STATUS_BY_CLOSE_CODE[closeCode] ?? null;
+  if (!error.code) error.code = CODE_BY_STATUS[status] || 'session_closed';
+  if (!error.message) error.message = `The API closed the session (close code ${closeCode}).`;
+  return new APIError(error, { status, closeCode });
 }
