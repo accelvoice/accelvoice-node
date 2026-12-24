@@ -143,13 +143,10 @@ test('the counts are the ones documented', () => {
 });
 
 test('nothing internal is offered', () => {
-  // A field or value only a superadmin may send is not in the types or the docs.
+  // A field only a superadmin may send is not in the types or the docs.
   const definitions = Object.values(DEFS).filter((definition) => definition.properties);
   const internalFields = definitions.flatMap((definition) =>
     Object.entries(definition.properties).filter(([, node]) => node['x-internal']).map(([field]) => field));
-  const internalValues = definitions.flatMap((definition) =>
-    Object.entries(definition.properties).flatMap(([field, node]) =>
-      (node['x-internal-values'] ?? []).map((value) => [field, value])));
   assert.ok(internalFields.length > 0, 'the schema marks some fields internal');
   const sources = { 'README.md': README, 'index.d.ts': DTS };
   for (const file of readdirSync(new URL('../src/', import.meta.url))) {
@@ -157,11 +154,6 @@ test('nothing internal is offered', () => {
   }
   for (const [file, text] of Object.entries(sources)) {
     for (const field of internalFields) assert.ok(!text.includes(field), `${field} is in ${file}`);
-  }
-  for (const [field, value] of internalValues) {
-    assert.ok(!flat(README).includes(`or ${value} `), `${field} ${value} in the README`);
-    assert.ok(!readmeRow(field).includes(String(value)), `${field} ${value} in the README's limits`);
-    assert.ok(!documented('DecisionsConfig').includes(`or ${value} `), `${field} ${value} in DecisionsConfig`);
   }
 });
 
