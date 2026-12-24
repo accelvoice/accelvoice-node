@@ -18,6 +18,10 @@ export const PCM_SAMPLE_RATE: 24000;
 export const PCM_BYTES_PER_SECOND: number;
 /** 96,000 — the most audio one `input_audio_buffer.append` may carry, at any rate. */
 export const MAX_APPEND_PCM_BYTES: number;
+/** How far apart the SDK sends changes of an open session's decisions: a second, the API's limit, and room for the network. */
+export const DECISIONS_UPDATE_INTERVAL_MS: number;
+/** The error codes an open session ends with when nothing went wrong but time. */
+export const SESSION_ENDED_CODES: readonly string[];
 
 // ---------------------------------------------------------------------------
 // What a session asks for
@@ -64,8 +68,9 @@ export interface ContextMessage {
  * 3000 characters between them, counting every question's text and every
  * option's text together.
  *
- * `messages` is the conversation before this audio, up to 6 of them and 2000
- * characters in all, which is what makes "yes" an answer to something.
+ * `messages` is the conversation so far, up to 6 of them and 2000
+ * characters in all, which is what makes "yes" an answer to something. It is
+ * read exactly as given: each list sent replaces the last.
  * `window_ms` is how far back in the audio a reading looks: 2000–60000, 30000
  * when left out.
  * `interval_ms` is how often a reading is reported: 250–1000, 250 when left
@@ -86,12 +91,27 @@ export interface DecisionsConfig {
 }
 
 /**
+ * What an open session takes after its first audio: new questions, the
+ * conversation as it now stands, or both. Whichever is left out stays as it was.
+ */
+export interface DecisionsUpdate {
+  questions?: DecisionQuestion[];
+  messages?: ContextMessage[];
+}
+
+/** A `session.update` sent after the first audio. Only `decisions` may change. */
+export interface RealtimeSessionUpdate {
+  decisions: DecisionsUpdate;
+}
+
+/**
  * Transcription for the session: off when left out or `null`, on with `{}`.
  *
  * `language` is the caller's, as a two-letter code, when you know it: one of
- * `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`,
- * `vi`, `zh`. Leave it out and the transcript follows whichever of them is
- * spoken; the language itself is not reported back.
+ * `ar`, `de`, `el`, `en`, `es`, `fr`, `he`, `it`, `ja`, `ko`, `nl`, `pl`,
+ * `pt`, `ru`, `vi`, `zh`. Leave it out and the transcript follows whichever of
+ * them is spoken. Either way, each transcript event names the language it
+ * was transcribed in.
  *
  * `previews` reports the transcript as it grows, in
  * `accelvoice.transcript.updated`, with its word timings.
@@ -301,6 +321,14 @@ export interface TranscriptUpdatedEvent {
   segment_id?: string;
   item_id?: string;
   window?: AudioWindow;
+  /**
+   * The language this text was transcribed in, as a two-letter code: the one
+   * set in `transcription.language`, or the one detected. Detection can
+   * change its mind as the caller goes on.
+   */
+  language?: string;
+  /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
+  language_confidence?: number;
 }
 
 /**
@@ -330,6 +358,13 @@ export interface TranscriptionCompletedEvent {
   transcript: string;
   item_id?: string;
   content_index?: number;
+  /**
+   * The language the turn was transcribed in, as a two-letter code: the one
+   * set in `transcription.language`, or the one detected.
+   */
+  language?: string;
+  /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
+  language_confidence?: number;
 }
 
 /** The first event, carrying the session's id. */
@@ -446,6 +481,12 @@ export class APIError extends Error {
   readonly retryable: boolean;
   /** Set when the API ended an open session: 4000 plus the status, such as 4408. */
   readonly closeCode: number | null;
+  /**
+   * Whether the API ended an open session the way sessions end: it ran its
+   * full length, heard no audio for too long, or was closed with no reason
+   * given. The call it served may well go on, in a new session.
+   */
+  readonly sessionEnded: boolean;
 
   constructor(
     error: Record<string, unknown>,
@@ -521,10 +562,17 @@ export class RealtimeConnection implements AsyncIterable<RealtimeServerEvent> {
   /** Send a client event the SDK has no method for. */
   sendEvent(event: Record<string, unknown>): void;
   /**
-   * Configure the session. Only before the first audio is sent: an update
-   * after that is refused with `session_already_started`.
+   * Configure the session, or change its decisions once it has started.
+   *
+   * Before the first audio, anything may be set. After it, only
+   * `decisions.questions` and `decisions.messages` may change; any other
+   * field is refused with `session_already_started`.
+   *
+   * The API takes at most one change of the decisions a second, so one sent
+   * sooner waits for its turn rather than being refused; the promise
+   * resolves once it is sent.
    */
-  updateSession(session: RealtimeSessionConfig, eventId?: string): void;
+  updateSession(session: RealtimeSessionConfig | RealtimeSessionUpdate, eventId?: string): Promise<void>;
   /** One frame of mono PCM16 at {@link sampleRate}, at most {@link MAX_APPEND_PCM_BYTES}. */
   appendAudio(audio: Uint8Array | ArrayBuffer | string, eventId?: string): void;
   /**

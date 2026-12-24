@@ -41,6 +41,7 @@ function createMockV1Server() {
     return sendJson(404, { error: { code: 'not_found', message: 'Not found' } });
   });
 
+  server.received = [];
   server.on('upgrade', (req, socket) => {
     server.lastUrl = req.url;
     const key = req.headers['sec-websocket-key'];
@@ -92,6 +93,7 @@ function createMockV1Server() {
         }
         if (opcode === 1) {
           const ev = JSON.parse(payload.toString('utf8'));
+          server.received.push({ ...ev, at: Date.now() });
           if (ev.type === 'session.update') {
             socket.write(encodeWsText(JSON.stringify({ type: 'session.updated', session: ev.session })));
           } else if (ev.type === 'input_audio_buffer.append') {
@@ -168,7 +170,7 @@ test('audio is framed and paced at the session rate', async (t) => {
   await conn.sendPcm16(Buffer.alloc(4800), { chunkMs: 100 });
   assert.ok(Date.now() - started >= 280, 'paced as 8 kHz');
   // The rate is the session's from its first audio on.
-  conn.updateSession({ audio: { input: { format: { type: 'audio/pcm', rate: 24000 } } } });
+  await conn.updateSession({ audio: { input: { format: { type: 'audio/pcm', rate: 24000 } } } });
   assert.equal(conn.sampleRate, 8000);
   conn.finishSession();
   const sizes = [];
@@ -176,5 +178,40 @@ test('audio is framed and paced at the session rate', async (t) => {
     if (ev.type === 'accelvoice.decision.updated') sizes.push(ev.bytes);
   }
   assert.deepEqual(sizes, [1600, 1600, 1600]);
+  await conn.close();
+});
+
+test('decisions change mid-session at most once a second', async (t) => {
+  // A second change inside the second waits for it, rather than being refused.
+  const server = createMockV1Server();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const question = { id: 'q', question: 'Is it?', options: [{ id: 'y', text: 'Yes' }] };
+
+  const client = new AccelvoiceClient({ apiKey: 'av_live_test', baseUrl: `http://127.0.0.1:${port}` });
+  const conn = await client.connectRealtime({ session: { audio: { input: { transcription: {} } } } });
+  // Before the first audio nothing is held back.
+  let started = Date.now();
+  await conn.updateSession({ decisions: { questions: [question] } });
+  await conn.updateSession({ decisions: { questions: [question] } });
+  assert.ok(Date.now() - started < 500, 'not held before audio');
+
+  conn.appendAudio(Buffer.alloc(480));
+  conn._decisionsIntervalMs = 300;
+  started = Date.now();
+  // Sent together, they still go out a turn apart and in order.
+  await Promise.all([
+    conn.updateSession({ decisions: { messages: [{ role: 'user', content: 'hi' }] } }),
+    conn.updateSession({ decisions: { questions: [question] } }, 'second'),
+    conn.updateSession({ decisions: { questions: [question] } }, 'third'),
+  ]);
+  assert.ok(Date.now() - started >= 550, 'each waited its turn');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const updates = server.received.filter((ev) => ev.type === 'session.update');
+  assert.equal(updates.length, 6);
+  assert.deepEqual(updates.slice(3).map((ev) => ev.event_id), [undefined, 'second', 'third']);
+  const gaps = updates.slice(3).map((ev, i, all) => (i ? ev.at - all[i - 1].at : 0));
+  assert.ok(gaps[1] >= 250 && gaps[2] >= 250, `spaced: ${gaps}`);
   await conn.close();
 });

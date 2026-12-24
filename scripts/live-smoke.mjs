@@ -124,7 +124,7 @@ await run('heartbeat', async () => {
     return 'FAIL the client closed a healthy connection, or `closed` is not a boolean';
   }
   // The far end must answer: a local flag cannot tell us the server is alive.
-  conn.updateSession(SESSION);
+  await conn.updateSession(SESSION);
   const echoed = await conn.recv(5000);
   console.log('  server answered after the idle period:', echoed?.type);
   if (echoed?.type !== 'session.updated') {

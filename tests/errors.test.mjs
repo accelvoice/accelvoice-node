@@ -161,11 +161,18 @@ test('a session the API ends throws its error after the event', async (t) => {
     assert.ok(err instanceof APIError, String(err?.stack || err));
     assert.deepEqual([err.code, err.status, err.closeCode, err.requestId], ['input_idle_timeout', 408, 4408, 'req_idle']);
     assert.equal(err.retryable, false);
+    assert.equal(err.sessionEnded, true, 'the session ended the way sessions end');
     return true;
   });
   // The error event is still read like any other, then the close throws.
   assert.deepEqual(seen, ['error']);
   assert.equal(conn.closed, true);
+});
+
+test('only an open session the API ended by time has ended', () => {
+  assert.equal(new APIError({ code: 'input_idle_timeout' }).sessionEnded, false, 'no session was open');
+  assert.equal(new APIError({ code: 'quota_exceeded' }, { closeCode: 4429 }).sessionEnded, false);
+  assert.equal(new APIError({ code: 'session_duration_exceeded' }, { closeCode: 4408 }).sessionEnded, true);
 });
 
 test('a close code alone still throws', async (t) => {

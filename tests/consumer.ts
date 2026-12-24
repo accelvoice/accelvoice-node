@@ -1,7 +1,7 @@
 import {
   AccelvoiceClient, APIError, TimeoutError,
   type RealtimeServerEvent, type RealtimeAudioInputConfig,
-  type DecisionResult,
+  type DecisionResult, type RealtimeSessionUpdate,
 } from 'accelvoice';
 
 // The named config types a Node developer could not reach before.
@@ -21,7 +21,11 @@ function read(event: RealtimeServerEvent): string {
     return `eot ${event.probability} >= ${event.threshold}`;
   }
   if (event.type === 'conversation.item.input_audio_transcription.completed') {
-    return event.transcript;
+    // Each transcript names the language it was transcribed in.
+    return `${event.language ?? '?'} ${event.language_confidence ?? 0} ${event.transcript}`;
+  }
+  if (event.type === 'accelvoice.transcript.updated') {
+    return `${event.language ?? '?'} ${event.text}`;
   }
   return event.type;
 }
@@ -29,10 +33,14 @@ function read(event: RealtimeServerEvent): string {
 async function main() {
   const client = new AccelvoiceClient({ apiKey: 'k' });
   const conn = await client.connectRealtime({ session: { audio: { input } }, heartbeatMs: 20000 });
+  // Mid-session, only the decisions change, and the change is awaited.
+  const update: RealtimeSessionUpdate = { decisions: { messages: [{ role: 'user', content: 'Yes' }] } };
+  await conn.updateSession(update);
   try {
     for await (const event of conn.events()) console.log(read(event));
   } catch (failed) {
     if (failed instanceof TimeoutError) console.log('timed out');
+    else if (failed instanceof APIError && failed.sessionEnded) console.log('start a new session');
     else if (failed instanceof APIError && failed.retryable) console.log(failed.requestId);
     else throw failed;
   }

@@ -7,6 +7,11 @@ export const PCM_SAMPLE_RATES = Object.freeze([8_000, 16_000, 24_000]);
 export const PCM_SAMPLE_RATE = 24_000;
 export const PCM_BYTES_PER_SECOND = PCM_SAMPLE_RATE * 2;
 export const MAX_APPEND_PCM_BYTES = 96_000;
+// An open session takes at most one change of its decisions a second,
+// measured as the changes arrive. Two sent exactly a second apart can arrive
+// closer than that when the first was held up on the way, and the second is
+// then refused, so they are sent further apart than the API asks.
+export const DECISIONS_UPDATE_INTERVAL_MS = 1_250;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,6 +70,10 @@ export class RealtimeConnection {
     this.sessionId = null;
     this._sampleRate = PCM_SAMPLE_RATE;
     this._started = false;
+    this._decisionsSentAt = null;
+    this._decisionsIntervalMs = DECISIONS_UPDATE_INTERVAL_MS;
+    // Decision changes go out one at a time, each after the one before it.
+    this._decisionsTurn = Promise.resolve();
 
     const onMessage = (raw) => {
       const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
@@ -163,7 +172,7 @@ export class RealtimeConnection {
       conn.sessionCreated = created;
       conn.sessionId = created?.session?.id ?? null;
       if (session) {
-        conn.updateSession(session);
+        await conn.updateSession(session);
         conn.sessionUpdated = await conn._expect('session.updated', handshakeTimeoutMs);
       }
       return conn;
@@ -280,12 +289,37 @@ export class RealtimeConnection {
     return this._sampleRate;
   }
 
-  updateSession(session, eventId) {
+  /**
+   * Configure the session, or change its decisions once it has started.
+   *
+   * Before the first audio, anything may be set. After it, only
+   * `decisions.questions` and `decisions.messages` may change; any other
+   * field is refused with `session_already_started`.
+   *
+   * The API takes at most one change of the decisions a second, so a second
+   * one sent sooner waits here for its turn rather than being refused. The
+   * `session.updated` that follows echoes what was applied.
+   */
+  async updateSession(session, eventId) {
     const payload = { type: 'session.update', session };
     if (eventId !== undefined) payload.event_id = eventId;
-    this.sendEvent(payload);
     const rate = session?.audio?.input?.format?.rate;
     if (rate !== undefined && !this._started) this._sampleRate = rate;
+    if (!session?.decisions) {
+      this.sendEvent(payload);
+      return;
+    }
+    const turn = this._decisionsTurn.then(async () => {
+      if (this._started && this._decisionsSentAt !== null) {
+        const wait = this._decisionsSentAt + this._decisionsIntervalMs - Date.now();
+        if (wait > 0) await sleep(wait);
+      }
+      this.sendEvent(payload);
+      this._decisionsSentAt = Date.now();
+    });
+    // A refused send fails its own caller, not the changes queued after it.
+    this._decisionsTurn = turn.catch(() => {});
+    return turn;
   }
 
   appendAudio(audio, eventId) {

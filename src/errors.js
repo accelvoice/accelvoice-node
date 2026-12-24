@@ -16,6 +16,8 @@ const CODE_BY_STATUS = {
 // why the status decides nothing. The server says so itself in `retryable`
 // when it sends a body; this list is for a refusal that carried only a code.
 const RETRYABLE_CODES = ['rate_limit', 'capacity_exceeded', 'service_unavailable'];
+// The codes an open session ends with when nothing went wrong but time.
+export const SESSION_ENDED_CODES = Object.freeze(['session_duration_exceeded', 'input_idle_timeout', 'session_closed']);
 
 // What a server-ended socket's close code says, when no `error` event came
 // before it: the 44xx close codes are the HTTP status plus 4000.
@@ -57,6 +59,17 @@ export class APIError extends Error {
     this.retryable = typeof error?.retryable === 'boolean'
       ? error.retryable
       : RETRYABLE_CODES.includes(code);
+  }
+
+  /**
+   * Whether the API ended an open session the way sessions end.
+   *
+   * It ran its full length, heard no audio for too long, or was closed with
+   * no reason given. The call it served may well go on, in a new session;
+   * nothing went wrong that waiting or retrying would change.
+   */
+  get sessionEnded() {
+    return this.closeCode !== null && SESSION_ENDED_CODES.includes(this.code);
   }
 }
 
