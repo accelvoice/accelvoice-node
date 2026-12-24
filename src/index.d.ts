@@ -71,16 +71,16 @@ export interface ContextMessage {
  * `messages` is the conversation so far, up to 6 of them and 2000
  * characters in all, which is what makes "yes" an answer to something. It is
  * read exactly as given: each list sent replaces the last.
- * `window_ms` is how far back in the audio a reading looks: 2000–60000, 30000
- * when left out.
- * `interval_ms` is how often a reading is reported: 250–1000, 250 when left
- * out, or -1 for each reading as soon as it is made.
+ * `window_ms` is how far back in the audio a reading looks: 2000 to 60000,
+ * 30000 by default.
+ * `interval_ms` is how often a reading is reported: 250 to 1000, 250 by
+ * default.
  *
  * A reading looks back `window_ms` whatever turns that covers, so an answer
  * given in one turn can still be read in the next. `reset_each_turn` starts
- * every turn's readings with no memory of the audio before it. It needs
- * `turn_detection`: without it there are no turns to reset on, and the
- * setting is refused.
+ * every turn's readings with no memory of the audio before it, false by
+ * default. It needs `turn_detection`: without it there are no turns to reset
+ * on, and the setting is refused.
  */
 export interface DecisionsConfig {
   questions: DecisionQuestion[];
@@ -131,18 +131,21 @@ export interface TranscriptionConfig {
  * bandwidth and loses nothing.
  */
 export interface AudioFormatConfig {
-  type?: 'audio/pcm';
-  rate?: SampleRate;
+  type: 'audio/pcm';
+  rate: SampleRate;
 }
 
 /**
  * Silence closes the turn, whether or not the caller had finished.
  *
- * `silence_duration_ms` is how much of it: 800–5000, 800 when left out. No
- * end-of-turn reading is reported.
+ * `silence_duration_ms` is how much of it: 800 to 5000, 800 by default.
+ * `threshold` is how sure the voice detector must be that a sound is speech:
+ * 0 to 1, 0.5 by default. `prefix_padding_ms` is how much audio before the
+ * speech belongs to the turn: 0 to 2000, 320 by default. No end-of-turn
+ * reading is reported.
  *
- * `interruption_duration_ms` is 160–480 in steps of 80: the speech it takes
- * to open a turn while your audio is playing.
+ * `interruption_duration_ms` is 160 to 480 in steps of 80, 320 by default:
+ * the speech it takes to open a turn while your audio is playing.
  */
 export interface ServerVADConfig {
   type: 'server_vad';
@@ -162,8 +165,8 @@ export interface ServerVADConfig {
  * holds up to 1.5 s, `medium` up to 2.5 s, `low` waits for more certainty and
  * holds up to 4 s. `auto`, the default, is `medium`.
  *
- * `interruption_duration_ms` is 160–480 in steps of 80: the speech it takes
- * to open a turn while your audio is playing.
+ * `interruption_duration_ms` is 160 to 480 in steps of 80, 320 by default:
+ * the speech it takes to open a turn while your audio is playing.
  *
  * This is the one mode that reports `accelvoice.end_of_turn.updated`.
  */
@@ -286,6 +289,7 @@ export interface DecisionUpdatedEvent {
   window?: AudioWindow;
   item_id?: string;
   elapsed_ms?: number;
+  event_id?: string;
 }
 
 /**
@@ -307,6 +311,7 @@ export interface EndOfTurnUpdatedEvent {
   threshold: number;
   item_id?: string;
   window?: AudioWindow;
+  event_id?: string;
 }
 
 /**
@@ -331,6 +336,7 @@ export interface TranscriptUpdatedEvent {
   language?: string;
   /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
   language_confidence?: number;
+  event_id?: string;
 }
 
 /**
@@ -344,6 +350,7 @@ export interface SessionFinishedEvent {
   request_event_id?: string;
   through_audio_ms: number;
   features: AnalysisFeatures;
+  event_id?: string;
 }
 
 /** New transcript text only — not the transcript so far. */
@@ -352,6 +359,7 @@ export interface TranscriptionDeltaEvent {
   delta: string;
   item_id?: string;
   content_index?: number;
+  event_id?: string;
 }
 
 /** The turn's text, once the decoder has caught up with the audio. */
@@ -367,12 +375,14 @@ export interface TranscriptionCompletedEvent {
   language?: string;
   /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
   language_confidence?: number;
+  event_id?: string;
 }
 
 /** The first event, carrying the session's id. */
 export interface SessionCreatedEvent {
   type: 'session.created';
   session: Record<string, unknown>;
+  event_id?: string;
 }
 
 /**
@@ -384,6 +394,7 @@ export interface SessionCreatedEvent {
 export interface SessionUpdatedEvent {
   type: 'session.updated';
   session: Record<string, unknown>;
+  event_id?: string;
 }
 
 /**
@@ -417,34 +428,64 @@ export interface RealtimeEvent {
   [key: string]: unknown;
 }
 
-/**
- * The events the API sends whose payload this SDK does not spell out.
- *
- * The turn boundaries, a failed transcription and the two barge-in events.
- * They are named here so narrowing on one is a spelling the compiler checks,
- * rather than a string it cannot vouch for.
- */
-export type OtherRealtimeEventType =
-  | 'accelvoice.interruption.pending'
-  | 'accelvoice.interruption.rejected'
-  | 'conversation.item.input_audio_transcription.failed'
-  | 'input_audio_buffer.committed'
-  | 'input_audio_buffer.speech_started'
-  | 'input_audio_buffer.speech_stopped';
+/** A turn opened; `audio_start_ms` is where in the session's audio the speech began. */
+export interface SpeechStartedEvent {
+  type: 'input_audio_buffer.speech_started';
+  event_id?: string;
+  item_id?: string;
+  audio_start_ms?: number;
+}
 
-/** One of the above, with the keys that event carries. */
-export interface OtherRealtimeEvent {
-  type: OtherRealtimeEventType;
-  [key: string]: unknown;
+/** The turn's speech ended; `audio_end_ms` is where in the session's audio. */
+export interface SpeechStoppedEvent {
+  type: 'input_audio_buffer.speech_stopped';
+  event_id?: string;
+  item_id?: string;
+  audio_end_ms?: number;
+}
+
+/** The audio heard so far was closed as one item. */
+export interface AudioCommittedEvent {
+  type: 'input_audio_buffer.committed';
+  event_id?: string;
+  item_id?: string;
+}
+
+/** No transcript for this item; `error` says why, in the shape of an `error` event's. */
+export interface TranscriptionFailedEvent {
+  type: 'conversation.item.input_audio_transcription.failed';
+  event_id?: string;
+  item_id?: string;
+  content_index?: number;
+  error?: Record<string, unknown>;
+}
+
+/**
+ * The caller started speaking over your audio. Sent while playback is
+ * active; the turn opens only if the speech lasts
+ * `turn_detection.interruption_duration_ms`.
+ */
+export interface InterruptionPendingEvent {
+  type: 'accelvoice.interruption.pending';
+  event_id?: string;
+  item_id?: string;
+  audio_start_ms?: number;
+}
+
+/** Speech over your audio that did not open a turn; `reason` says why it fell short. */
+export interface InterruptionRejectedEvent {
+  type: 'accelvoice.interruption.rejected';
+  event_id?: string;
+  item_id?: string;
+  reason?: string;
 }
 
 /**
  * Anything the socket sends. Narrow on `type` to get one of the shapes above.
  *
- * Every event type the API sends today is in this union — the named shapes
- * first, then {@link OtherRealtimeEventType} for the ones whose payload this
- * SDK leaves open. An event added to the API after this release still arrives
- * at runtime; cast it to {@link RealtimeEvent} to read it.
+ * Every event type the API sends today is in this union, each with its
+ * fields. An event added to the API after this release still arrives at
+ * runtime; cast it to {@link RealtimeEvent} to read it.
  */
 export type RealtimeServerEvent =
   | DecisionUpdatedEvent
@@ -456,7 +497,12 @@ export type RealtimeServerEvent =
   | SessionCreatedEvent
   | SessionUpdatedEvent
   | RealtimeErrorEvent
-  | OtherRealtimeEvent;
+  | SpeechStartedEvent
+  | SpeechStoppedEvent
+  | AudioCommittedEvent
+  | TranscriptionFailedEvent
+  | InterruptionPendingEvent
+  | InterruptionRejectedEvent;
 
 // ---------------------------------------------------------------------------
 // Errors

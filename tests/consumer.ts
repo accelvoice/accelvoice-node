@@ -51,7 +51,7 @@ void main();
 // checked spelling rather than a string nobody vouches for.
 function handleOther(event: RealtimeServerEvent) {
   if (event.type === 'input_audio_buffer.committed') return 'committed';
-  if (event.type === 'input_audio_buffer.speech_started') return 'speech';
+  if (event.type === 'input_audio_buffer.speech_started') return `speech at ${event.audio_start_ms ?? 0} ms`;
   return '';
 }
 void handleOther;
