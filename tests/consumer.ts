@@ -22,7 +22,7 @@ function read(event: RealtimeServerEvent): string {
   }
   if (event.type === 'conversation.item.input_audio_transcription.completed') {
     // Each transcript names the language it was transcribed in.
-    return `${event.language ?? '?'} ${event.language_confidence ?? 0} ${event.transcript}`;
+    return `${event.language ?? '?'} ${event.transcript}`;
   }
   if (event.type === 'accelvoice.transcript.updated') {
     return `${event.language ?? '?'} ${event.text}`;

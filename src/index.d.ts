@@ -334,8 +334,6 @@ export interface TranscriptUpdatedEvent {
    * change its mind as the caller goes on.
    */
   language?: string;
-  /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
-  language_confidence?: number;
   event_id?: string;
 }
 
@@ -373,8 +371,6 @@ export interface TranscriptionCompletedEvent {
    * set in `transcription.language`, or the one detected.
    */
   language?: string;
-  /** How sure the API is of `language`, 0 to 1; 1 when it was set. */
-  language_confidence?: number;
   event_id?: string;
 }
 

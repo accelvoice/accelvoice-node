@@ -146,7 +146,8 @@ test('nothing internal is offered', () => {
   // A field only a superadmin may send is not in the types or the docs.
   const definitions = Object.values(DEFS).filter((definition) => definition.properties);
   const internalFields = definitions.flatMap((definition) =>
-    Object.entries(definition.properties).filter(([, node]) => node['x-internal']).map(([field]) => field));
+    Object.entries(definition.properties).filter(([, node]) => node['x-internal']).map(([field]) => field))
+    .concat(SCHEMA['x-internal-server-fields'] ?? []);
   assert.ok(internalFields.length > 0, 'the schema marks some fields internal');
   const sources = { 'README.md': README, 'index.d.ts': DTS };
   for (const file of readdirSync(new URL('../src/', import.meta.url))) {
@@ -165,8 +166,10 @@ test('every server event is declared with its fields', () => {
     for (const tag of literals(declared(member).type.type)) byType[tag] = member;
   }
   assert.deepEqual(new Set(Object.keys(byType)), new Set(Object.keys(SCHEMA['x-server-events'])));
+  const internal = new Set(SCHEMA['x-internal-server-fields'] ?? []);
   for (const [event, fields] of Object.entries(SCHEMA['x-server-events'])) {
-    assert.deepEqual(new Set(Object.keys(declared(byType[event]))), new Set(fields), event);
+    const exposed = fields.filter((field) => !internal.has(field));
+    assert.deepEqual(new Set(Object.keys(declared(byType[event]))), new Set(exposed), event);
   }
 });
 
