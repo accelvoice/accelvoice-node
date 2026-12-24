@@ -8,11 +8,15 @@
 export const DEFAULT_BASE_URL: string;
 export const SDK_VERSION: string;
 
-/** The one input format the realtime interface takes: 24 kHz mono PCM16. */
+/** The rates the realtime interface takes, as mono PCM16. */
+export type SampleRate = 8000 | 16000 | 24000;
+/** 8000, 16000 and 24000. */
+export const PCM_SAMPLE_RATES: readonly SampleRate[];
+/** The rate a session has when its format is left out: 24 kHz. */
 export const PCM_SAMPLE_RATE: 24000;
 /** 48,000 — one second of {@link PCM_SAMPLE_RATE} audio. */
 export const PCM_BYTES_PER_SECOND: number;
-/** 96,000 — the most audio one `input_audio_buffer.append` may carry (2000 ms). */
+/** 96,000 — the most audio one `input_audio_buffer.append` may carry, at any rate. */
 export const MAX_APPEND_PCM_BYTES: number;
 
 // ---------------------------------------------------------------------------
@@ -97,10 +101,16 @@ export interface TranscriptionConfig {
   previews?: boolean;
 }
 
-/** 24 kHz mono PCM16 is the only format the realtime interface takes. */
+/**
+ * Mono PCM16 at 8, 16 or 24 kHz; 24 kHz when left out.
+ *
+ * Send audio at the rate it was captured at rather than resampling it first:
+ * telephone audio is 8 kHz, and sent as it is it costs a third of the
+ * bandwidth and loses nothing.
+ */
 export interface AudioFormatConfig {
   type?: 'audio/pcm';
-  rate?: 24000;
+  rate?: SampleRate;
 }
 
 /**
@@ -501,6 +511,12 @@ export class RealtimeConnection implements AsyncIterable<RealtimeServerEvent> {
   readonly closed: boolean;
   /** The ping interval running, in milliseconds; 0 when the heartbeat is off. */
   readonly heartbeatMs: number;
+  /**
+   * The rate this session's audio is sent at: what `audio.input.format.rate`
+   * was set to before the first audio, or {@link PCM_SAMPLE_RATE}.
+   * {@link sendPcm16} frames and paces by it.
+   */
+  readonly sampleRate: SampleRate;
 
   /** Send a client event the SDK has no method for. */
   sendEvent(event: Record<string, unknown>): void;
@@ -509,7 +525,7 @@ export class RealtimeConnection implements AsyncIterable<RealtimeServerEvent> {
    * after that is refused with `session_already_started`.
    */
   updateSession(session: RealtimeSessionConfig, eventId?: string): void;
-  /** One frame of 24 kHz mono PCM16, at most {@link MAX_APPEND_PCM_BYTES}. */
+  /** One frame of mono PCM16 at {@link sampleRate}, at most {@link MAX_APPEND_PCM_BYTES}. */
   appendAudio(audio: Uint8Array | ArrayBuffer | string, eventId?: string): void;
   /**
    * Stream PCM16 as a series of frames.
@@ -517,14 +533,15 @@ export class RealtimeConnection implements AsyncIterable<RealtimeServerEvent> {
    * `pace: true` sends it in real time, as a live caller would; false sends it
    * as fast as the socket takes it, which is what a test or a file wants.
    *
-   * **The audio must already be at {@link PCM_SAMPLE_RATE}.** Headerless PCM
+   * **The audio must be at the session's {@link sampleRate}.** Headerless PCM
    * carries no rate, so nothing here can check it, and a buffer at another
    * rate fails silently twice over: the service hears it at the wrong pitch,
-   * and it is framed and paced as though it were 24 kHz — 16 kHz audio
-   * streams 1.5x faster than real time. The decision and end-of-turn readings
+   * and it is framed and paced at the wrong speed — 16 kHz audio sent to a
+   * 24 kHz session streams 1.5x faster than real time. The decision and end-of-turn readings
    * advance on audio, so the whole turn arrives compressed, readings land at
    * the wrong offsets against the words, and any latency measured from it is
-   * meaningless. Resample before sending.
+   * meaningless. Set `audio.input.format.rate` to the rate the audio was
+   * captured at.
    */
   sendPcm16(
     pcm: Uint8Array | ArrayBuffer,

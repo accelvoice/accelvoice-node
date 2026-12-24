@@ -1,7 +1,9 @@
 import { APIError, apiError, closedError, TimeoutError } from './errors.js';
 
-// The one input format the realtime interface takes. A frame carries at most
-// 2000 ms of it (96,000 bytes, or 128,000 base64 characters).
+// The input rates the realtime interface takes, as mono PCM16, and the one a
+// session has when its format is left out. A frame carries at most 96,000
+// bytes (128,000 base64 characters) whatever the rate.
+export const PCM_SAMPLE_RATES = Object.freeze([8_000, 16_000, 24_000]);
 export const PCM_SAMPLE_RATE = 24_000;
 export const PCM_BYTES_PER_SECOND = PCM_SAMPLE_RATE * 2;
 export const MAX_APPEND_PCM_BYTES = 96_000;
@@ -31,7 +33,7 @@ function toBase64Pcm(audio) {
     throw new RangeError('PCM16 audio must have an even number of bytes');
   }
   if (bytes.byteLength > MAX_APPEND_PCM_BYTES) {
-    throw new RangeError(`Audio frame exceeds ${MAX_APPEND_PCM_BYTES} bytes (2000 ms at 24 kHz PCM16)`);
+    throw new RangeError(`Audio frame exceeds ${MAX_APPEND_PCM_BYTES} bytes`);
   }
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 }
@@ -61,6 +63,8 @@ export class RealtimeConnection {
     this.sessionCreated = null;
     this.sessionUpdated = null;
     this.sessionId = null;
+    this._sampleRate = PCM_SAMPLE_RATE;
+    this._started = false;
 
     const onMessage = (raw) => {
       const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
@@ -268,16 +272,27 @@ export class RealtimeConnection {
     this._ws.send(JSON.stringify(event));
   }
 
+  /**
+   * The rate this session's audio is sent at: what `audio.input.format.rate`
+   * was set to, or PCM_SAMPLE_RATE. sendPcm16 frames and paces by it.
+   */
+  get sampleRate() {
+    return this._sampleRate;
+  }
+
   updateSession(session, eventId) {
     const payload = { type: 'session.update', session };
     if (eventId !== undefined) payload.event_id = eventId;
     this.sendEvent(payload);
+    const rate = session?.audio?.input?.format?.rate;
+    if (rate !== undefined && !this._started) this._sampleRate = rate;
   }
 
   appendAudio(audio, eventId) {
     const payload = { type: 'input_audio_buffer.append', audio: toBase64Pcm(audio) };
     if (eventId !== undefined) payload.event_id = eventId;
     this.sendEvent(payload);
+    this._started = true;
   }
 
   async sendPcm16(pcm, { chunkMs = 100, pace = true } = {}) {
@@ -293,16 +308,17 @@ export class RealtimeConnection {
     if (!Number.isFinite(chunkMs) || chunkMs < 10 || chunkMs > 2000) {
       throw new RangeError('chunkMs must be between 10 and 2000');
     }
+    const bytesPerSecond = this._sampleRate * 2;
     const frameBytes = Math.min(
       MAX_APPEND_PCM_BYTES,
-      Math.max(2, Math.floor((chunkMs * (PCM_BYTES_PER_SECOND / 1000)) / 2) * 2),
+      Math.max(2, Math.floor((chunkMs * (bytesPerSecond / 1000)) / 2) * 2),
     );
     let deadline = Date.now();
     for (let offset = 0; offset < bytes.byteLength; offset += frameBytes) {
       const chunk = bytes.subarray(offset, Math.min(offset + frameBytes, bytes.byteLength));
       this.appendAudio(chunk);
       if (pace) {
-        deadline = Math.max(deadline, Date.now()) + (chunk.byteLength / PCM_BYTES_PER_SECOND) * 1000;
+        deadline = Math.max(deadline, Date.now()) + (chunk.byteLength / bytesPerSecond) * 1000;
         const delay = deadline - Date.now();
         if (delay > 0) await sleep(delay);
       }

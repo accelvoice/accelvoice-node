@@ -1,22 +1,27 @@
 /**
- * Example: stream a 24 kHz mono PCM16 WAV file to Accelvoice /v1/realtime.
+ * Example: stream an 8, 16 or 24 kHz mono PCM16 WAV file to Accelvoice /v1/realtime.
  *
  * Usage:
  *   export ACCELVOICE_API_KEY="av_live_..."
  *   node examples/realtime-analysis.mjs sample_24k.wav
  */
 import { readFile } from 'node:fs/promises';
-import { AccelvoiceClient, APIError, PCM_SAMPLE_RATE, TimeoutError } from 'accelvoice';
+import { AccelvoiceClient, APIError, PCM_SAMPLE_RATES, TimeoutError } from 'accelvoice';
 
 const wavPath = process.argv[2];
 const baseUrl = process.argv[3] || 'https://api.accelvoice.io';
 if (!wavPath) {
-  console.error('Usage: node examples/realtime-analysis.mjs <24khz-mono-pcm16.wav> [baseUrl]');
+  console.error('Usage: node examples/realtime-analysis.mjs <mono-pcm16.wav> [baseUrl]');
   process.exit(1);
 }
 
 const raw = await readFile(wavPath);
 // Minimal 44-byte canonical WAV header strip for demonstration.
+const rate = raw.readUInt32LE(24);
+if (!PCM_SAMPLE_RATES.includes(rate)) {
+  console.error(`Expected a WAV at one of ${PCM_SAMPLE_RATES.join(', ')} Hz, got ${rate}`);
+  process.exit(1);
+}
 const pcm = raw.subarray(44);
 
 const client = new AccelvoiceClient({ baseUrl });
@@ -25,7 +30,7 @@ try {
     session: {
       audio: {
         input: {
-          format: { type: 'audio/pcm', rate: PCM_SAMPLE_RATE },
+          format: { type: 'audio/pcm', rate },
           transcription: {},
           // A pause closes the turn only when the caller sounds finished.
           turn_detection: { type: 'semantic_vad' },

@@ -6,7 +6,7 @@ import {
 
 // The named config types a Node developer could not reach before.
 const input: RealtimeAudioInputConfig = {
-  format: { type: 'audio/pcm', rate: 24000 },
+  format: { type: 'audio/pcm', rate: 8000 },
   turn_detection: { type: 'semantic_vad' },
 };
 

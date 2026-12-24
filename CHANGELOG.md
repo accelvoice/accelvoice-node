@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Audio at 8 kHz and 16 kHz as well as 24 kHz: set `audio.input.format.rate`,
+  and send the audio at the rate it was captured at. `conn.sampleRate` is the
+  session's rate, and `sendPcm16` frames and paces by it. `PCM_SAMPLE_RATES`
+  lists the three; `PCM_SAMPLE_RATE` is the default. A frame still carries at
+  most 96,000 bytes.
+
 ## 1.1.0
 
 ### Changed

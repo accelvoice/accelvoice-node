@@ -150,3 +150,31 @@ test('a realtime session: audio in, events out', async (t) => {
   assert.equal(seen[1].request_event_id, 'fin_1');
   await conn.close();
 });
+
+test('audio is framed and paced at the session rate', async (t) => {
+  // 8 kHz audio paced as 24 kHz would arrive three times too fast.
+  const server = createMockV1Server();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const client = new AccelvoiceClient({ apiKey: 'av_live_test', baseUrl: `http://127.0.0.1:${port}` });
+  const conn = await client.connectRealtime({
+    session: { audio: { input: { format: { type: 'audio/pcm', rate: 8000 }, transcription: {} } } },
+  });
+  assert.equal(conn.sampleRate, 8000);
+  const started = Date.now();
+  // 300 ms at 8 kHz, in 100 ms frames of 1600 bytes
+  await conn.sendPcm16(Buffer.alloc(4800), { chunkMs: 100 });
+  assert.ok(Date.now() - started >= 280, 'paced as 8 kHz');
+  // The rate is the session's from its first audio on.
+  conn.updateSession({ audio: { input: { format: { type: 'audio/pcm', rate: 24000 } } } });
+  assert.equal(conn.sampleRate, 8000);
+  conn.finishSession();
+  const sizes = [];
+  for await (const ev of conn.events()) {
+    if (ev.type === 'accelvoice.decision.updated') sizes.push(ev.bytes);
+  }
+  assert.deepEqual(sizes, [1600, 1600, 1600]);
+  await conn.close();
+});

@@ -16,7 +16,8 @@ npm install accelvoice
 
 ## Quickstart
 
-Audio goes in as 24 kHz mono PCM16. Readings come back several times a second.
+Audio goes in as mono PCM16 at 8, 16 or 24 kHz. Readings come back several
+times a second.
 
 ```js
 import { AccelvoiceClient } from 'accelvoice';
@@ -25,6 +26,7 @@ const SESSION = {
   // Three features, each off until it is named.
   audio: {
     input: {
+      // 8000, 16000 or 24000: the rate your audio was captured at.
       format: { type: 'audio/pcm', rate: 24000 },
       // Add language: 'fr' when you know it. Leave it out for no transcript.
       transcription: {},
@@ -63,10 +65,13 @@ for await (const event of conn.events()) {
 }
 ```
 
-Resample before you send. Headerless PCM carries no rate, so the SDK cannot
-check it: audio at another rate is heard at the wrong pitch *and* paced as
-though it were 24 kHz, so a 16 kHz buffer streams 1.5x fast and every
-reading lands at the wrong point in the sentence.
+Set `rate` to the rate the audio was captured at, and send it as it is:
+telephone audio is 8 kHz, and resampling it first adds nothing. Headerless
+PCM carries no rate, so the SDK cannot check it: audio at a rate other than
+the session's is heard at the wrong pitch *and* paced at the wrong speed, so
+a 16 kHz buffer in a 24 kHz session streams 1.5x fast and every reading lands
+at the wrong point in the sentence. `conn.sampleRate` is the rate
+`sendPcm16` paces by.
 
 Every event shape and everything a session can ask for is typed in
 [`src/index.d.ts`](./src/index.d.ts). `RealtimeServerEvent` is a union you
@@ -187,7 +192,7 @@ ship it in a browser or a mobile app.
 ## Examples
 
 Runnable scripts are in [`examples/`](examples/). `realtime-analysis.mjs` streams
-a 24 kHz mono PCM16 WAV file to `/v1/realtime` and prints what comes back.
+a mono PCM16 WAV file at 8, 16 or 24 kHz to `/v1/realtime` and prints what comes back.
 They are in this repository only, and are not part of the installed package.
 
 ## Running Tests
