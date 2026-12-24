@@ -114,12 +114,13 @@ export interface RealtimeSessionUpdate {
  * one in force, as two letters, or `'auto'` when detecting. Either way, each
  * transcript event names the language it was transcribed in.
  *
- * `previews` reports the transcript as it grows, in
- * `accelvoice.transcript.updated`, with its word timings.
+ * `interim_results` reports interim transcripts — the turn's transcript as it
+ * grows, before it is final — in `accelvoice.transcript.updated`, with its
+ * word timings.
  */
 export interface TranscriptionConfig {
   language?: string;
-  previews?: boolean;
+  interim_results?: boolean;
 }
 
 /**
